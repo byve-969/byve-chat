@@ -27,10 +27,9 @@
  </div>
 </div>
 <nav id="nav" class="nav glass hidden">
- <button data-page="chats" class="active"><span class="ico">▤</span>Chats</button>
+ <button data-page="chats" class="active"><span class="ico">▤</span>Chat</button>
  <button data-page="status"><span class="ico">◉</span>Status</button>
- <button data-page="contacts"><span class="ico">♙</span>Kontak</button>
- <button data-page="profile"><span class="ico">◎</span>Profil</button>
+ <button data-page="groups"><span class="ico">♧</span>Grup</button>
 </nav>
 <div id="toast" class="toast hidden"></div><div id="modalRoot"></div>
 <script>
@@ -47,8 +46,59 @@ function modal(html){$("modalRoot").innerHTML=`<div class="modal" id="modal"><di
 function closeModal(){$("modalRoot").innerHTML=""}
 function setAuthMode(m){$("loginTab").classList.toggle("active",m==="login");$("registerTab").classList.toggle("active",m==="register");$("nameField").classList.toggle("hidden",m!=="register");$("authButton").textContent=m==="login"?"Masuk":"Buat akun";$("authMsg").textContent=""}
 $("loginTab").onclick=()=>setAuthMode("login");$("registerTab").onclick=()=>setAuthMode("register");
-$("authForm").onsubmit=async e=>{e.preventDefault();$("authButton").disabled=true;try{let email=$("email").value.trim(),password=$("password").value;if($("nameField").classList.contains("hidden")){let {error}=await db.auth.signInWithPassword({email,password});if(error)throw error}else{let name=$("displayName").value.trim();if(!name)throw Error("Isi nama tampilan");let {data,error}=await db.auth.signUp({email,password,options:{data:{display_name:name}}});if(error)throw error;$("authMsg").textContent=data.session?"Akun dibuat.":"Cek email untuk verifikasi.";}}catch(e){$("authMsg").textContent=e.message}finally{$("authButton").disabled=false}};
-async function start(user){me=user;$("auth").classList.add("hidden");$("app").classList.remove("hidden");$("nav").classList.remove("hidden");await loadProfile();await loadContacts();await loadUnreadCounts();await requestNotifications();await showPage("chats");subscribe();}
+let startPromise=null,startedUserId=null;
+$("authForm").onsubmit=async e=>{
+ e.preventDefault();
+ $("authButton").disabled=true;
+ $("authMsg").textContent="Memproses...";
+ try{
+  let email=$("email").value.trim(),password=$("password").value;
+  if($("nameField").classList.contains("hidden")){
+   let {data,error}=await db.auth.signInWithPassword({email,password});
+   if(error)throw error;
+   if(!data.session||!data.user)throw Error("Login belum menghasilkan sesi. Coba lagi.");
+   await start(data.user);
+  }else{
+   let name=$("displayName").value.trim();
+   if(!name)throw Error("Isi nama tampilan");
+   let {data,error}=await db.auth.signUp({email,password,options:{data:{display_name:name}}});
+   if(error)throw error;
+   $("authMsg").textContent=data.session?"Akun dibuat. Menyiapkan BYVE CHAT...":"Akun dibuat. Cek email untuk verifikasi sebelum login.";
+   if(data.session&&data.user)await start(data.user);
+  }
+ }catch(e){
+  $("auth").classList.remove("hidden");
+  $("app").classList.add("hidden");
+  $("nav").classList.add("hidden");
+  $("authMsg").textContent="Gagal membuka BYVE CHAT: "+(e?.message||"Kesalahan tidak diketahui");
+ }finally{$("authButton").disabled=false}
+};
+async function start(user){
+ if(startedUserId===user.id&&!$("app").classList.contains("hidden"))return;
+ if(startPromise)return startPromise;
+ startPromise=(async()=>{
+  me=user;
+  $("authMsg").textContent="Login berhasil. Menyiapkan chat...";
+  try{
+   await loadProfile();
+   await loadContacts();
+   await loadUnreadCounts();
+   await showPage("chats");
+   $("auth").classList.add("hidden");
+   $("app").classList.remove("hidden");
+   $("nav").classList.remove("hidden");
+   subscribe();
+   startedUserId=user.id;
+  }catch(err){
+   me=null;
+   $("auth").classList.remove("hidden");
+   $("app").classList.add("hidden");
+   $("nav").classList.add("hidden");
+   throw err;
+  }
+ })();
+ try{return await startPromise}finally{startPromise=null}
+}
 async function loadProfile(){let {data,error}=await db.from("profiles").select("*").eq("id",me.id).single();if(error)throw error;profile=data;$("topName").textContent=data.display_name||"Pengguna";$("topUsername").textContent=data.username?"@"+data.username:"Atur username";$("topAvatar").innerHTML=data.avatar_url?`<img src="${esc(data.avatar_url)}">`:esc((data.display_name||"B")[0].toUpperCase())}
 async function loadContacts(){let {data,error}=await db.from("contacts").select("*").or(`user_id.eq.${me.id},contact_id.eq.${me.id}`);if(error)throw error;contacts=data||[];let ids=[...new Set(contacts.map(c=>c.user_id===me.id?c.contact_id:c.user_id))];people={};if(ids.length){let r=await db.from("profiles").select("id,username,display_name,avatar_url,bio").in("id",ids);if(r.error)throw r.error;(r.data||[]).forEach(p=>people[p.id]=p)}}
 function setNav(){document.querySelectorAll("[data-page]").forEach(b=>b.classList.toggle("active",b.dataset.page===page));$("pageTitle").textContent={chats:"Chat",status:"Status",groups:"Grup"}[page]||page;$("search").classList.toggle("hidden",page!=="chats");$("addContact").classList.toggle("hidden",page!=="chats")}
@@ -96,7 +146,7 @@ async function showStarred(){let r=await db.from("starred_messages").select("mes
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&me)loadUnreadCounts()});
 function subscribe(){if(channel)db.removeChannel(channel);channel=db.channel("byve-user-"+me.id).on("postgres_changes",{event:"*",schema:"public",table:"contacts"},async()=>{await loadContacts();if(page==="chats")renderChats();if(page==="contacts")renderContacts()}).on("postgres_changes",{event:"INSERT",schema:"public",table:"statuses"},()=>{if(page==="status")renderStatuses()}).subscribe()}
 $("logout").onclick=async()=>{let r=await db.auth.signOut();if(r.error)toast(r.error.message)};
-async function boot(){let r=await db.auth.getSession();if(r.data.session)await start(r.data.session.user)}
+async function boot(){let r=await db.auth.getSession();if(r.error)throw r.error;if(r.data.session)await start(r.data.session.user)}
 db.auth.onAuthStateChange((event,session)=>{if(event==="SIGNED_OUT"){me=null;profile=null;if(channel)db.removeChannel(channel);$("app").classList.add("hidden");$("nav").classList.add("hidden");$("auth").classList.remove("hidden")}if(event==="SIGNED_IN"&&session)setTimeout(()=>{if(!me)start(session.user).catch(e=>toast(e.message))},0)});
-if(SUPABASE_URL.startsWith("https://")&&SUPABASE_KEY.startsWith("sb_publishable_"))boot().catch(e=>toast(e.message));else $("authMsg").textContent="Periksa konfigurasi Supabase.";
+if(SUPABASE_URL.startsWith("https://")&&SUPABASE_KEY.startsWith("sb_publishable_"))boot().catch(e=>$("authMsg").textContent="Gagal memuat sesi: "+e.message);else $("authMsg").textContent="Periksa konfigurasi Supabase.";
 </script></body></html>
